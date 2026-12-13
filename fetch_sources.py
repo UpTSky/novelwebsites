@@ -8,9 +8,9 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
 DOMAINS = [
-    "https://yckceo.com",
-    "https://yck2027.vip",
-    "https://yck2026.fun"
+    "https://www.yckceo.com",
+    "https://www.yck2027.vip",
+    "https://www.yck2026.fun"
 ]
 
 HEADERS = {
