@@ -7,12 +7,16 @@ import sys
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
-BASE_URL = "https://www.yckceo.com"
+DOMAINS = [
+    "https://www.yckceo.com",
+    "http://yckceo.vip"
+]
+
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-    "Referer": "https://www.yckceo.com"
+    "Connection": "keep-alive"
 }
 
 def extract_sources_from_json(data):
@@ -28,10 +32,10 @@ def extract_sources_from_json(data):
 async def fetch_text(session, url, retries=2):
     for attempt in range(retries + 1):
         try:
-            async with session.get(url, headers=HEADERS, timeout=20) as resp:
+            async with session.get(url, headers=HEADERS, timeout=20, allow_redirects=True) as resp:
                 if resp.status == 200:
                     return await resp.text(errors="ignore")
-                else:
+                elif attempt == retries:
                     print(f"请求状态异常 [{resp.status}]: {url}")
         except Exception as e:
             if attempt == retries:
@@ -39,7 +43,16 @@ async def fetch_text(session, url, retries=2):
             await asyncio.sleep(1)
     return ""
 
-async def download_source_file(session, detail_url, sem):
+async def detect_working_domain(session):
+    for d in DOMAINS:
+        test_url = f"{d}/yuedu/shuyuan/index.html"
+        html = await fetch_text(session, test_url, retries=1)
+        if html and ("shuyuan" in html or "源仓库" in html):
+            print(f"成功连接可用镜像域名: {d}")
+            return d
+    return DOMAINS[0]
+
+async def download_source_file(session, base_url, detail_url, sem):
     async with sem:
         html = await fetch_text(session, detail_url)
         if not html:
@@ -49,7 +62,11 @@ async def download_source_file(session, detail_url, sem):
         for a in soup.find_all("a", href=True):
             href = a["href"]
             if ".json" in href or "/down/" in href or "download" in href.lower():
-                download_links.append(urljoin(BASE_URL, href))
+                download_links.append(urljoin(base_url, href))
+
+        # 匹配页面文本中直接露出的 json 直链 (如 shuyuan.mgz6.com)
+        for m in re.findall(r"https?://[^\s\"'<>]+\.json", html):
+            download_links.append(m)
 
         results = []
         for d_url in set(download_links):
@@ -63,7 +80,7 @@ async def download_source_file(session, detail_url, sem):
                 pass
         return results
 
-async def crawl_until_seen(session, category_path, seen_ids, max_pages):
+async def crawl_until_seen(session, base_url, category_path, seen_ids, max_pages):
     new_detail_urls = []
     newly_seen_ids = set()
     stop_crawling = False
@@ -71,7 +88,7 @@ async def crawl_until_seen(session, category_path, seen_ids, max_pages):
     for page in range(1, max_pages + 1):
         if stop_crawling:
             break
-        list_url = f"{BASE_URL}{category_path}?page={page}" if page > 1 else f"{BASE_URL}{category_path}"
+        list_url = f"{base_url}{category_path}?keys=&uid=&order1=time&order2=1&ver=&faxian=&sousuo=&x18=&page={page}"
         print(f"正在扫描列表页: {list_url}")
         html = await fetch_text(session, list_url)
         if not html:
@@ -80,10 +97,10 @@ async def crawl_until_seen(session, category_path, seen_ids, max_pages):
         page_items = []
         for a in soup.find_all("a", href=True):
             href = a["href"]
-            match = re.search(r"(/yuedu/shuyuans?/\d+\.html)", href)
+            match = re.search(r"(/yuedu/shuyuans?/content/id/\d+\.html)", href)
             if match:
                 rel_path = match.group(1)
-                full_url = urljoin(BASE_URL, rel_path)
+                full_url = urljoin(base_url, rel_path)
                 if (rel_path, full_url) not in page_items:
                     page_items.append((rel_path, full_url))
 
@@ -134,16 +151,19 @@ async def main():
     connector = aiohttp.TCPConnector(limit=25, ssl=False)
     sem = asyncio.Semaphore(15)
     async with aiohttp.ClientSession(connector=connector) as session:
+        base_url = await detect_working_domain(session)
         if mode == "full":
             seen_ids.clear()
-            pack_urls, pack_ids = await crawl_until_seen(session, "/yuedu/shuyuans/index.html", seen_ids, max_pages=10)
-            single_urls, single_ids = await crawl_until_seen(session, "/yuedu/shuyuans/index.html", seen_ids, max_pages=5)
-            single_urls, single_ids = await crawl_until_seen(session, "/yuedu/shuyuan/index.html", seen_ids, max_pages=15)
+            pack_urls, pack_ids = await crawl_until_seen(session, base_url, "/yuedu/shuyuans/index.html", seen_ids, max_pages=10)
+            single_urls, single_ids = await crawl_until_seen(session, base_url, "/yuedu/shuyuan/index.html", seen_ids, max_pages=40)
+        else:
+            pack_urls, pack_ids = await crawl_until_seen(session, base_url, "/yuedu/shuyuans/index.html", seen_ids, max_pages=5)
+            single_urls, single_ids = await crawl_until_seen(session, base_url, "/yuedu/shuyuan/index.html", seen_ids, max_pages=15)
 
         all_detail_urls = list(dict.fromkeys(pack_urls + single_urls))
         print(f"精确比对后需抓取的新帖子共: {len(all_detail_urls)} 个，开始并发下载解析...")
 
-        tasks = [download_source_file(session, u, sem) for u in all_detail_urls]
+        tasks = [download_source_file(session, base_url, u, sem) for u in all_detail_urls]
         fetched_batches = await asyncio.gather(*tasks)
 
     new_count = 0
