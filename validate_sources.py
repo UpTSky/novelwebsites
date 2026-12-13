@@ -40,8 +40,7 @@ def has_complex_js(source):
         json.dumps(source.get("ruleToc", {})),
         json.dumps(source.get("ruleContent", {}))
     ]
-    combined = "
-".join(str(x) for x in fields)
+    combined = chr(10).join(str(x) for x in fields)
     return "<js>" in combined.lower() or "@js:" in combined.lower()
 
 def classify_content_type(source):

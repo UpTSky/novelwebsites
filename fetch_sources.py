@@ -10,6 +10,8 @@ from urllib.parse import urljoin
 BASE_URL = "https://yckceo.com"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
     "Referer": "https://yckceo.com"
 }
 
@@ -24,12 +26,16 @@ def extract_sources_from_json(data):
     return sources
 
 async def fetch_text(session, url, retries=2):
-    for _ in range(retries + 1):
+    for attempt in range(retries + 1):
         try:
             async with session.get(url, headers=HEADERS, timeout=20) as resp:
                 if resp.status == 200:
                     return await resp.text(errors="ignore")
-        except Exception:
+                else:
+                    print(f"请求状态异常 [{resp.status}]: {url}")
+        except Exception as e:
+            if attempt == retries:
+                print(f"请求失败 [{url}]: {e}")
             await asyncio.sleep(1)
     return ""
 
@@ -81,12 +87,13 @@ async def crawl_until_seen(session, category_path, seen_ids, max_pages):
                 if (rel_path, full_url) not in page_items:
                     page_items.append((rel_path, full_url))
 
+        print(f"  -> 本页提取到帖子链接数: {len(page_items)}")
         if not page_items:
             break
 
         for rel_path, full_url in page_items:
             if rel_path in seen_ids:
-                print(f"命中已抓记录 [{rel_path}]，精确增量扫描停止。")
+                print(f"命中已抓编号 [{rel_path}]，精确增量扫描停止。")
                 stop_crawling = True
                 break
             new_detail_urls.append(full_url)
@@ -122,7 +129,7 @@ async def main():
         except Exception:
             seen_ids = set()
 
-    print(f"当前底库已有独立书源: {len(existing_db)} 条 | 已记录帖子数: {len(seen_ids)} 个")
+    print(f"当前底库已有独立书源: {len(existing_db)} 条 | 已记录帖子编号数: {len(seen_ids)} 个")
 
     connector = aiohttp.TCPConnector(limit=25, ssl=False)
     sem = asyncio.Semaphore(15)
@@ -130,9 +137,7 @@ async def main():
         if mode == "full":
             seen_ids.clear()
             pack_urls, pack_ids = await crawl_until_seen(session, "/yuedu/shuyuans/index.html", seen_ids, max_pages=10)
-            single_urls, single_ids = await crawl_until_seen(session, "/yuedu/shuyuan/index.html", seen_ids, max_pages=40)
-        else:
-            pack_urls, pack_ids = await crawl_until_seen(session, "/yuedu/shuyuans/index.html", seen_ids, max_pages=5)
+            single_urls, single_ids = await crawl_until_seen(session, "/yuedu/shuyuans/index.html", seen_ids, max_pages=5)
             single_urls, single_ids = await crawl_until_seen(session, "/yuedu/shuyuan/index.html", seen_ids, max_pages=15)
 
         all_detail_urls = list(dict.fromkeys(pack_urls + single_urls))
