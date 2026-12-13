@@ -7,12 +7,12 @@ import sys
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
-BASE_URL = "https://yckceo.com"
+BASE_URL = "https://www.yckceo.com"
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-    "Referer": "https://yckceo.com"
+    "Referer": "https://www.yckceo.com"
 }
 
 def extract_sources_from_json(data):
