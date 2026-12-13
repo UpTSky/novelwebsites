@@ -1,0 +1,177 @@
+import asyncio
+import aiohttp
+import json
+import os
+import re
+import sys
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin
+
+BASE_URL = "https://yckceo.com"
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36",
+    "Referer": "https://yckceo.com"
+}
+
+def extract_sources_from_json(data):
+    sources = []
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict) and "bookSourceUrl" in item:
+                sources.append(item)
+    elif isinstance(data, dict) and "bookSourceUrl" in data:
+        sources.append(data)
+    return sources
+
+async def fetch_text(session, url, retries=2):
+    for _ in range(retries + 1):
+        try:
+            async with session.get(url, headers=HEADERS, timeout=20) as resp:
+                if resp.status == 200:
+                    return await resp.text(errors="ignore")
+        except Exception:
+            await asyncio.sleep(1)
+    return ""
+
+async def download_source_file(session, detail_url, sem):
+    async with sem:
+        html = await fetch_text(session, detail_url)
+        if not html:
+            return []
+        soup = BeautifulSoup(html, "lxml")
+        download_links = []
+        for a in soup.find_all("a", href=True):
+            href = a["href"]
+            if ".json" in href or "/down/" in href or "download" in href.lower():
+                download_links.append(urljoin(BASE_URL, href))
+
+        results = []
+        for d_url in set(download_links):
+            raw_text = await fetch_text(session, d_url)
+            if not raw_text:
+                continue
+            try:
+                parsed = json.loads(raw_text)
+                results.extend(extract_sources_from_json(parsed))
+            except Exception:
+                pass
+        return results
+
+async def crawl_until_seen(session, category_path, seen_ids, max_pages):
+    new_detail_urls = []
+    newly_seen_ids = set()
+    stop_crawling = False
+
+    for page in range(1, max_pages + 1):
+        if stop_crawling:
+            break
+        list_url = f"{BASE_URL}{category_path}?page={page}" if page > 1 else f"{BASE_URL}{category_path}"
+        print(f"正在扫描列表页: {list_url}")
+        html = await fetch_text(session, list_url)
+        if not html:
+            break
+        soup = BeautifulSoup(html, "lxml")
+        page_items = []
+        for a in soup.find_all("a", href=True):
+            href = a["href"]
+            match = re.search(r"(/yuedu/shuyuans?/\d+\.html)", href)
+            if match:
+                rel_path = match.group(1)
+                full_url = urljoin(BASE_URL, rel_path)
+                if (rel_path, full_url) not in page_items:
+                    page_items.append((rel_path, full_url))
+
+        if not page_items:
+            break
+
+        for rel_path, full_url in page_items:
+            if rel_path in seen_ids:
+                print(f"命中已抓记录 [{rel_path}]，精确增量扫描停止。")
+                stop_crawling = True
+                break
+            new_detail_urls.append(full_url)
+            newly_seen_ids.add(rel_path)
+
+        await asyncio.sleep(0.5)
+
+    return new_detail_urls, newly_seen_ids
+
+async def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "incremental"
+    print(f"=== 启动抓取任务 | 模式: {mode} ===")
+
+    db_file = "raw_database.json"
+    state_file = "crawl_state.json"
+
+    existing_db = {}
+    if os.path.exists(db_file):
+        try:
+            with open(db_file, "r", encoding="utf-8") as f:
+                for item in json.load(f):
+                    if "bookSourceUrl" in item:
+                        existing_db[item["bookSourceUrl"].strip().rstrip("/")] = item
+        except Exception as e:
+            print(f"读取历史底库异常，将重建底库: {e}")
+
+    seen_ids = set()
+    if mode != "full" and os.path.exists(state_file):
+        try:
+            with open(state_file, "r", encoding="utf-8") as f:
+                state_data = json.load(f)
+                seen_ids = set(state_data.get("seen_post_ids", []))
+        except Exception:
+            seen_ids = set()
+
+    print(f"当前底库已有独立书源: {len(existing_db)} 条 | 已记录帖子数: {len(seen_ids)} 个")
+
+    connector = aiohttp.TCPConnector(limit=25, ssl=False)
+    sem = asyncio.Semaphore(15)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        if mode == "full":
+            seen_ids.clear()
+            pack_urls, pack_ids = await crawl_until_seen(session, "/yuedu/shuyuans/index.html", seen_ids, max_pages=10)
+            single_urls, single_ids = await crawl_until_seen(session, "/yuedu/shuyuan/index.html", seen_ids, max_pages=40)
+        else:
+            pack_urls, pack_ids = await crawl_until_seen(session, "/yuedu/shuyuans/index.html", seen_ids, max_pages=5)
+            single_urls, single_ids = await crawl_until_seen(session, "/yuedu/shuyuan/index.html", seen_ids, max_pages=15)
+
+        all_detail_urls = list(dict.fromkeys(pack_urls + single_urls))
+        print(f"精确比对后需抓取的新帖子共: {len(all_detail_urls)} 个，开始并发下载解析...")
+
+        tasks = [download_source_file(session, u, sem) for u in all_detail_urls]
+        fetched_batches = await asyncio.gather(*tasks)
+
+    new_count = 0
+    updated_count = 0
+    for batch in fetched_batches:
+        for src in batch:
+            url_key = str(src.get("bookSourceUrl", "")).strip().rstrip("/")
+            if not url_key.startswith("http"):
+                continue
+            if url_key not in existing_db:
+                existing_db[url_key] = src
+                new_count += 1
+            else:
+                old_time = existing_db[url_key].get("lastUpdateTime", 0) or 0
+                new_time = src.get("lastUpdateTime", 0) or 0
+                if new_time >= old_time:
+                    existing_db[url_key] = src
+                    updated_count += 1
+
+    seen_ids.update(pack_ids)
+    seen_ids.update(single_ids)
+
+    merged_list = list(existing_db.values())
+    with open(db_file, "w", encoding="utf-8") as f:
+        json.dump(merged_list, f, ensure_ascii=False, indent=2)
+
+    with open(state_file, "w", encoding="utf-8") as f:
+        json.dump({
+            "total_sources": len(merged_list),
+            "seen_post_ids": sorted(list(seen_ids))
+        }, f, ensure_ascii=False, indent=2)
+
+    print(f"=== 抓取完成 | 新增独立源: {new_count} | 覆盖更新: {updated_count} | 底库总计: {len(merged_list)} ===")
+
+if __name__ == "__main__":
+    asyncio.run(main())
