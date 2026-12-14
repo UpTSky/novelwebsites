@@ -62,7 +62,7 @@ async def download_source_file(session, base_url, detail_url, sem):
         download_links = []
         for a in soup.find_all("a", href=True):
             href = a["href"]
-            if ".json" in href or "/down/" in href or "download" in href.lower():
+            if not href.startswith("yuedu://") and (".json" in href or "/down/" in href or "download" in href.lower()):
                 download_links.append(urljoin(base_url, href))
 
         # 匹配页面文本中直接露出的 json 直链 (如 shuyuan.mgz6.com)
@@ -178,8 +178,14 @@ async def main():
                 existing_db[url_key] = src
                 new_count += 1
             else:
-                old_time = existing_db[url_key].get("lastUpdateTime", 0) or 0
-                new_time = src.get("lastUpdateTime", 0) or 0
+                try:
+                    old_time = int(existing_db[url_key].get("lastUpdateTime") or 0)
+                except Exception:
+                    old_time = 0
+                try:
+                    new_time = int(src.get("lastUpdateTime") or 0)
+                except Exception:
+                    new_time = 0
                 if new_time >= old_time:
                     existing_db[url_key] = src
                     updated_count += 1
