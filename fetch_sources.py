@@ -76,7 +76,7 @@ async def main():
     db_file, st_file = "raw_database.json.gz", "crawl_state.json"
     db, seen = {}, set()
     if os.path.exists(db_file):
-        with gzip.open(db_file, "rt", encoding="utf-8") as f:
+        with open("raw_database.json", "rt", encoding="utf-8") as f:
             for item in json.load(f):
                 db[item["bookSourceUrl"].strip().rstrip("/")] = item
     if mode != "full" and os.path.exists(st_file):
@@ -99,7 +99,7 @@ async def main():
                 db[k] = src
     seen.update(p_id | s_id)
     merged = list(db.values())
-    with gzip.open(db_file, "wt", encoding="utf-8") as f:
+    with open("raw_database.json", "wt", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, separators=(",", ":"))
     with open(st_file, "w", encoding="utf-8") as f:
         json.dump({"total": len(merged), "seen_post_ids": sorted(list(seen))}, f, ensure_ascii=False)
