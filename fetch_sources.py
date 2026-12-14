@@ -195,7 +195,7 @@ async def main():
 
     merged_list = list(existing_db.values())
     with open(db_file, "w", encoding="utf-8") as f:
-        json.dump(merged_list, f, ensure_ascii=False, indent=2)
+        json.dump(merged_list, f, ensure_ascii=False, separators=(",", ":"))
 
     with open(state_file, "w", encoding="utf-8") as f:
         json.dump({
