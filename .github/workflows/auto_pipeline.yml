@@ -12,10 +12,14 @@ on:
         options:
           - incremental
           - full
+
+permissions:
+  contents: write
+
 jobs:
-  run-all:
+  fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,10 +27,55 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: python fetch_sources.py "${{ github.event.inputs.mode || 'incremental' }}"
-      - run: python validate_sources.py
-      - run: |
-          git config --local user.email "github-actions[bot]@https://github.com"
+      - name: Save fetched database immediately
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add raw_database.json crawl_state.json legado_sources.json
+          git pull --rebase origin main || true
+          git add -A raw_database.json raw_database.json.gz crawl_state.json
+          git commit -m "chore: save fetched raw database" || exit 0
+          git push origin main
+
+  validate:
+    needs: fetch
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - run: python validate_sources.py ${{ matrix.part }} 3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: valid-part-${{ matrix.part }}
+          path: valid_part_${{ matrix.part }}.json
+          retention-days: 1
+
+  merge:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: valid-part-*
+          merge-multiple: true
+      - run: python merge_sources.py
+      - name: Commit final legado_sources.json
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git pull --rebase origin main || true
+          git add legado_sources.json
           git commit -m "chore: update validated legado sources" || exit 0
-          git push
+          git push origin main
