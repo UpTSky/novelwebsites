@@ -108,7 +108,7 @@ async def check(sess, src, sem):
             if not items:
                 if has_js(src):
                     hs, hh, ht = await req(sess, base)
-                 if is_cf(hs, hh, ht):
+                    if is_cf(hs, hh, ht):
                         src["bookSourceGroup"], src["bookSourceComment"] = "CF检测", f"[自动检测] 主页触发CF盾 | {src.get('bookSourceComment', '')}"
                         return src
                     if hs == 200:
