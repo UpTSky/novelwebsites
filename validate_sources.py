@@ -215,6 +215,16 @@ async def validate_single_source(session, src, sem):
                         return src
 
                 if status != 200 or not html:
+                    if has_complex_js(src):
+                        h_s, h_h, h_t = await do_request(session, base_url)
+                        if is_cloudflare(h_s, h_h, h_t):
+                            src["bookSourceGroup"] = "CF检测"
+                            src["bookSourceComment"] = "[自动检测] 主页触发Cloudflare盾 | " + str(src.get("bookSourceComment", ""))
+                            return src
+                        if h_s == 200:
+                            src["bookSourceGroup"] = "含JS规则"
+                            src["bookSourceComment"] = "[自动检测] 含JS加密规则，已保留交由App引擎解析 | " + str(src.get("bookSourceComment", ""))
+                            return src
                     return None
 
                 rule_list = src.get("ruleExplore", {}) if is_explore_mode and src.get("ruleExplore", {}).get("bookList") else src.get("ruleSearch", {})
@@ -223,6 +233,10 @@ async def validate_single_source(session, src, sem):
 
                 items = extract_by_rule(html, book_list_rule, is_list=True)
                 if not items:
+                    if has_complex_js(src) and status == 200:
+                        src["bookSourceGroup"] = "含JS规则"
+                        src["bookSourceComment"] = "[自动检测] 含JS加密规则，已保留交由App引擎解析 | " + str(src.get("bookSourceComment", ""))
+                        return src
                     return None
 
                 first_item_html = items[0]
@@ -319,7 +333,7 @@ async def main():
         stats[grp] = stats.get(grp, 0) + 1
 
     with open("legado_sources.json", "w", encoding="utf-8") as f:
-        json.dump(valid_sources, f, ensure_ascii=False, indent=2)
+        json.dump(valid_sources, f, ensure_ascii=False, separators=(",", ":"))
 
     print("=== 校验与规范分组完成 ===")
     print(f"最终有效总计: {len(valid_sources)} 条")
