@@ -1,8 +1,10 @@
 import asyncio
 import aiohttp
+import gzip
 import json
 import os
 import re
+import sys
 from urllib.parse import urljoin, quote
 from bs4 import BeautifulSoup
 from lxml import etree
@@ -242,7 +244,7 @@ def extract(doc, rule, is_list=False):
 
 async def req(sess, url, m="GET", hdr=None, b=None, retries=1):
     req_hdr = hdr or {"User-Agent": UA}
-    timeout = aiohttp.ClientTimeout(total=15, connect=8)
+    timeout = aiohttp.ClientTimeout(total=8, connect=4)
     for attempt in range(retries + 1):
         try:
             fn = sess.post if m == "POST" else sess.get
@@ -254,7 +256,7 @@ async def req(sess, url, m="GET", hdr=None, b=None, retries=1):
                 return r.status, r.headers, txt
         except Exception:
             if attempt < retries:
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.3)
     return 0, {}, ""
 
 
@@ -446,20 +448,40 @@ async def check(sess, src, sem):
 
 
 async def main():
-    if not os.path.exists("raw_database.json"): return
-    with open("raw_database.json", "r", encoding="utf-8") as f: data = json.load(f)
-    total = len(data)
-    print(f"=== 开始全量校验 | 待测: {total} ===", flush=True)
-    valid, sem = [], asyncio.Semaphore(50)
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=50, ssl=False)) as sess:
-        for i in range(0, total, 2000):
-            res = await asyncio.gather(*[check(sess, x, sem) for x in data[i:i+2000]])
-            valid.extend([r for r in res if r])
-            print(f"进度: {min(i+2000, total)}/{total} | 当前有效: {len(valid)}", flush=True)
-    stats = {"小说": 0, "漫画": 0, "有声": 0, "CF检测": 0, "含JS规则": 0}
-    for s in valid: stats[s.get("bookSourceGroup", "小说")] = stats.get(s.get("bookSourceGroup", "小说"), 0) + 1
-    with open("legado_sources.json", "w", encoding="utf-8") as f:
-        json.dump(valid, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"=== 完成 | 有效总计: {len(valid)} | 分布: {stats} ===", flush=True)
+    part = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    total_parts = int(sys.argv[2]) if len(sys.argv) > 2 else 1
 
-if __name__ == "__main__": asyncio.run(main())
+    data = []
+    if os.path.exists("raw_database.json.gz"):
+        with gzip.open("raw_database.json.gz", "rt", encoding="utf-8") as f:
+            data = json.load(f)
+    elif os.path.exists("raw_database.json"):
+        with open("raw_database.json", "r", encoding="utf-8") as f:
+            data = json.load(f)
+    else:
+        print("未找到底库文件")
+        return
+
+    n = len(data)
+    chunk_size = (n + total_parts - 1) // total_parts
+    start = (part - 1) * chunk_size
+    end = min(part * chunk_size, n)
+    sub_data = data[start:end]
+
+    print(f"=== 分片 [{part}/{total_parts}] 开始校验 | 范围: {start}~{end} | 本批数量: {len(sub_data)} ===", flush=True)
+    valid, sem = [], asyncio.Semaphore(120)
+    conn = aiohttp.TCPConnector(limit=120, ssl=False)
+    async with aiohttp.ClientSession(connector=conn) as sess:
+        for i in range(0, len(sub_data), 2000):
+            res = await asyncio.gather(*[check(sess, x, sem) for x in sub_data[i:i+2000]])
+            valid.extend([r for r in res if r])
+            print(f"[分片 {part}/{total_parts}] 进度: {min(i+2000, len(sub_data))}/{len(sub_data)} | 有效: {len(valid)}", flush=True)
+
+    out_file = f"valid_part_{part}.json" if total_parts > 1 else "legado_sources.json"
+    with open(out_file, "w", encoding="utf-8") as f:
+        json.dump(valid, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"=== 分片 [{part}/{total_parts}] 完成 | 输出: {out_file} | 有效数量: {len(valid)} ===", flush=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -90,17 +90,17 @@ async def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "incremental"
     db_file, gz_file, st_file = "raw_database.json", "raw_database.json.gz", "crawl_state.json"
     db, seen = {}, set()
-    if os.path.exists(db_file):
+    if os.path.exists(gz_file):
         try:
-            with open(db_file, "rt", encoding="utf-8") as f:
+            with gzip.open(gz_file, "rt", encoding="utf-8") as f:
                 for item in json.load(f):
                     if isinstance(item, dict) and str(item.get("bookSourceUrl", "")).startswith("http"):
                         db[get_fingerprint(item)] = item
         except Exception:
             pass
-    elif os.path.exists(gz_file):
+    elif os.path.exists(db_file):
         try:
-            with gzip.open(gz_file, "rt", encoding="utf-8") as f:
+            with open(db_file, "rt", encoding="utf-8") as f:
                 for item in json.load(f):
                     if isinstance(item, dict) and str(item.get("bookSourceUrl", "")).startswith("http"):
                         db[get_fingerprint(item)] = item
@@ -140,11 +140,13 @@ async def main():
         print("警告：增量合并后为空，跳过覆写以保护底库")
         return
 
-    with open(db_file, "wt", encoding="utf-8") as f:
+    with gzip.open(gz_file, "wt", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, separators=(",", ":"))
+    if os.path.exists(db_file):
+        os.remove(db_file)
     with open(st_file, "w", encoding="utf-8") as f:
         json.dump({"total": len(merged), "seen_post_ids": sorted(list(seen))}, f, ensure_ascii=False)
-    print(f"抓取完成，本次去重后新增: {added} 条，底库总计: {len(merged)} 条")
+    print(f"抓取完成，本次去重后新增: {added} 条，底库总计: {len(merged)} 条 (已压缩保存至 {gz_file})")
 
 if __name__ == "__main__":
     asyncio.run(main())
