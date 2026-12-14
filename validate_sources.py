@@ -41,21 +41,43 @@ def parse_url(raw, base, kw="我的"):
     if isinstance(b, str): b = b.replace("{{key}}", kw).replace("{{page}}", "1")
     return urljoin(base, u), str(opt.get("method", "GET")).upper(), hdr, b
 
-def legado_seg_to_css(seg):
-    seg = re.sub(r"![-0-9:]+$", "", seg.strip())
+def parse_legado_seg(seg):
+    seg = seg.strip()
+    if seg == "children":
+        return ("children", None), None, []
+    if seg.startswith("text."):
+        return ("text_contains", seg[5:].strip()), None, []
+    exclude = []
+    if "!" in seg:
+        seg, ex_part = seg.split("!", 1)
+        for x in ex_part.split(":"):
+            if x.strip().lstrip("-").isdigit():
+                exclude.append(int(x.strip()))
     idx = None
-    m_idx = re.search(r"\.(-?\d+)$", seg)
-    if m_idx and (not seg.startswith(("class.", "id.", "tag.")) or seg.count(".") >= 2):
-        idx = int(m_idx.group(1))
-        seg = seg[:m_idx.start()]
-    if seg.startswith("class."): return "." + ".".join(seg[6:].strip().split()), idx
-    if seg.startswith("id."): return "#" + seg[3:].strip(), idx
-    if seg.startswith("tag."): return seg[4:].strip(), idx
-    return seg, idx
+    m_brk = re.search(r"\[(-?\d+)\]$", seg)
+    if m_brk:
+        idx = int(m_brk.group(1))
+        seg = seg[:m_brk.start()]
+    else:
+        m_dot = re.search(r"\.(-?\d+)$", seg)
+        if m_dot and (seg.startswith(("class.", "id.", "tag.")) and seg.count(".") >= 2 or not seg.startswith(("class.", "id.", "tag."))):
+            idx = int(m_dot.group(1))
+            seg = seg[:m_dot.start()]
+    if seg.startswith("class."):
+        return ("css", "." + ".".join(seg[6:].strip().split())), idx, exclude
+    if seg.startswith("id."):
+        return ("css", "#" + seg[3:].strip()), idx, exclude
+    if seg.startswith("tag."):
+        return ("css", seg[4:].strip()), idx, exclude
+    return ("css", seg), idx, exclude
 
 def extract_single_branch(doc, rule, is_list=False):
     r, sub = rule.strip(), None
     if "##" in r: r, sub = r.split("##", 1)
+    reverse_list = False
+    if r.startswith("-") and not r.startswith("--"):
+        reverse_list = True
+        r = r[1:].strip()
     res = []
     try:
         if r.startswith(("@Json:", "$.")):
@@ -69,7 +91,9 @@ def extract_single_branch(doc, rule, is_list=False):
             soup = BeautifulSoup(doc, "lxml")
             sel, attr = cr.rsplit("@", 1) if ("@" in cr and not cr.startswith("[")) else (cr, None)
             for el in (soup.select(sel) if sel else [soup]):
-                res.append(el.get_text(" ", strip=True) if attr in (None, "text", "textNodes") else (str(el) if attr == "html" else str(el.get(attr, ""))))
+                if attr == "html":
+                    for bad in el.select("script, style"): bad.decompose()
+                res.append(el.get_text(" ", strip=True) if attr in (None, "text", "textNodes", "ownText") else (str(el) if attr in ("html", "all") else str(el.get(attr, ""))))
         else:
             parts = [p.strip() for p in r.split("@") if p.strip()]
             attr = None
@@ -77,10 +101,19 @@ def extract_single_branch(doc, rule, is_list=False):
             if parts and parts[-1] in attr_names: attr = parts.pop()
             nodes = [BeautifulSoup(doc, "lxml")]
             for p in parts:
-                css_sel, idx = legado_seg_to_css(p)
+                (kind, val), idx, exclude = parse_legado_seg(p)
                 next_nodes = []
                 for n in nodes:
-                    found = n.select(css_sel) if css_sel else [n]
+                    if kind == "children":
+                        found = [c for c in n.find_all(recursive=False)]
+                    elif kind == "text_contains":
+                        found = [el for el in n.find_all(True) if val in el.get_text()]
+                    else:
+                        found = n.select(val) if val else [n]
+                    if exclude and found:
+                        total = len(found)
+                        ex_set = {i if i >= 0 else total + i for i in exclude}
+                        found = [el for i, el in enumerate(found) if i not in ex_set]
                     if idx is not None and found:
                         try: found = [found[idx]]
                         except IndexError: found = []
@@ -88,12 +121,19 @@ def extract_single_branch(doc, rule, is_list=False):
                 nodes = next_nodes
                 if not nodes: break
             for el in nodes:
-                if attr in (None, "text", "textNodes", "ownText"): res.append(el.get_text(" ", strip=True))
-                elif attr in ("html", "all"): res.append(str(el))
+                if attr in (None, "text", "textNodes", "ownText"):
+                    res.append(el.get_text(" ", strip=True))
+                elif attr == "html":
+                    for bad in el.select("script, style"): bad.decompose()
+                    res.append(str(el))
+                elif attr == "all":
+                    res.append(str(el))
                 else:
-                    val = el.get(attr, "")
-                    if val: res.append(str(val))
+                    v_attr = el.get(attr, "")
+                    if v_attr: res.append(str(v_attr))
     except Exception: pass
+    if reverse_list and res:
+        res.reverse()
     if is_list: return [str(x) for x in res if x]
     v = str(res[0]).strip() if res else ""
     if sub and v:
@@ -104,10 +144,17 @@ def extract_single_branch(doc, rule, is_list=False):
 
 def extract(doc, rule, is_list=False):
     if not rule or not doc: return [] if is_list else ""
-    for branch in rule.split("||"):
-        branch = branch.strip()
-        if branch:
-            out = extract_single_branch(doc, branch, is_list)
+    for or_branch in rule.split("||"):
+        or_branch = or_branch.strip()
+        if not or_branch: continue
+        if "&&" in or_branch and is_list:
+            merged = []
+            for and_part in or_branch.split("&&"):
+                if and_part.strip():
+                    merged.extend(extract_single_branch(doc, and_part.strip(), True))
+            if merged: return merged
+        else:
+            out = extract_single_branch(doc, or_branch, is_list)
             if out: return out
     return [] if is_list else ""
 
