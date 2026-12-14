@@ -446,24 +446,20 @@ async def check(sess, src, sem):
 
 
 async def main():
-    if not os.path.exists("raw_database.json"):
-        return
-    with open("raw_database.json", "r", encoding="utf-8") as f:
-        data = json.load(f)
-    print(f"=== 开始全量校验 | 待测: {len(data)} ===")
-    sem = asyncio.Semaphore(50)
-    connector = aiohttp.TCPConnector(limit=50, ttl_dns_cache=300, ssl=False)
-    async with aiohttp.ClientSession(connector=connector) as sess:
-        res = await asyncio.gather(*[check(sess, s, sem) for s in data])
-    valid = [r for r in res if r]
+    if not os.path.exists("raw_database.json"): return
+    with open("raw_database.json", "r", encoding="utf-8") as f: data = json.load(f)
+    total = len(data)
+    print(f"=== 开始全量校验 | 待测: {total} ===", flush=True)
+    valid, sem = [], asyncio.Semaphore(50)
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=50, ssl=False)) as sess:
+        for i in range(0, total, 2000):
+            res = await asyncio.gather(*[check(sess, x, sem) for x in data[i:i+2000]])
+            valid.extend([r for r in res if r])
+            print(f"进度: {min(i+2000, total)}/{total} | 当前有效: {len(valid)}", flush=True)
     stats = {"小说": 0, "漫画": 0, "有声": 0, "CF检测": 0, "含JS规则": 0}
-    for s in valid:
-        grp = s.get("bookSourceGroup", "小说")
-        stats[grp] = stats.get(grp, 0) + 1
+    for s in valid: stats[s.get("bookSourceGroup", "小说")] = stats.get(s.get("bookSourceGroup", "小说"), 0) + 1
     with open("legado_sources.json", "w", encoding="utf-8") as f:
         json.dump(valid, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"=== 完成 | 有效总计: {len(valid)} | 分布: {stats} ===")
+    print(f"=== 完成 | 有效总计: {len(valid)} | 分布: {stats} ===", flush=True)
 
-
-if __name__ == "__main__":
-    asyncio.run(main())
+if __name__ == "__main__": asyncio.run(main())
