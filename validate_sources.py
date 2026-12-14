@@ -170,117 +170,126 @@ async def validate_single_source(session, src, sem):
             for rk in ("ruleSearch", "ruleExplore", "ruleBookInfo", "ruleToc", "ruleContent"):
                 if rk in src and not isinstance(src[rk], dict):
                     src[rk] = {}
-            base_url = str(src.get("bookSourceUrl", "")).strip()
-            if not base_url.startswith("http"):
-                return None
+            try:
+                if not isinstance(src, dict):
+                    return None
+                for rk in ("ruleSearch", "ruleExplore", "ruleBookInfo", "ruleToc", "ruleContent"):
+                    if rk in src and not isinstance(src[rk], dict):
+                        src[rk] = {}
+                base_url = str(src.get("bookSourceUrl", "")).strip()
+                if not base_url.startswith("http"):
+                    return None
 
-            search_url = src.get("searchUrl", "")
-            explore_url = src.get("exploreUrl", "")
-            is_explore_mode = False
+                search_url = src.get("searchUrl", "")
+                explore_url = src.get("exploreUrl", "")
+                is_explore_mode = False
 
-            if search_url and src.get("enabled", True):
-                test_url, method, hdrs, body = parse_legado_url(search_url, base_url, "我的")
-            elif explore_url:
-                is_explore_mode = True
-                first_line = explore_url.strip().splitlines()[0]
-                raw_exp = first_line.split("::")[-1].strip() if "::" in first_line else first_line
-                test_url, method, hdrs, body = parse_legado_url(raw_exp, base_url)
-            else:
-                test_url, method, hdrs, body = base_url, "GET", {"User-Agent": DEFAULT_UA}, None
+                if search_url and src.get("enabled", True):
+                    test_url, method, hdrs, body = parse_legado_url(search_url, base_url, "我的")
+                elif explore_url:
+                    is_explore_mode = True
+                    first_line = explore_url.strip().splitlines()[0]
+                    raw_exp = first_line.split("::")[-1].strip() if "::" in first_line else first_line
+                    test_url, method, hdrs, body = parse_legado_url(raw_exp, base_url)
+                else:
+                    test_url, method, hdrs, body = base_url, "GET", {"User-Agent": DEFAULT_UA}, None
 
-            if not test_url:
-                return None
+                if not test_url:
+                    return None
 
-            status, resp_headers, html = await do_request(session, test_url, method, hdrs, body)
-            if is_cloudflare(status, resp_headers, html):
-                src["bookSourceGroup"] = "CF检测"
-                src["bookSourceComment"] = f"[自动检测] 搜索/发现页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
-                return src
-
-            if has_complex_js(src):
-                h_status, h_headers, h_html = await do_request(session, base_url)
-                if is_cloudflare(h_status, h_headers, h_html):
+                status, resp_headers, html = await do_request(session, test_url, method, hdrs, body)
+                if is_cloudflare(status, resp_headers, html):
                     src["bookSourceGroup"] = "CF检测"
-                    src["bookSourceComment"] = f"[自动检测] 主页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
-                    return src
-                if h_status == 200:
-                    src["bookSourceGroup"] = "含JS规则"
-                    src["bookSourceComment"] = f"[自动检测] 含JS加密规则，已保留交由App引擎解析 | {src.get('bookSourceComment', '')}"
+                    src["bookSourceComment"] = f"[自动检测] 搜索/发现页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
                     return src
 
-            if status != 200 or not html:
-                return None
+                if has_complex_js(src):
+                    h_status, h_headers, h_html = await do_request(session, base_url)
+                    if is_cloudflare(h_status, h_headers, h_html):
+                        src["bookSourceGroup"] = "CF检测"
+                        src["bookSourceComment"] = f"[自动检测] 主页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
+                        return src
+                    if h_status == 200:
+                        src["bookSourceGroup"] = "含JS规则"
+                        src["bookSourceComment"] = f"[自动检测] 含JS加密规则，已保留交由App引擎解析 | {src.get('bookSourceComment', '')}"
+                        return src
 
-            rule_list = src.get("ruleExplore", {}) if is_explore_mode and src.get("ruleExplore", {}).get("bookList") else src.get("ruleSearch", {})
-            book_list_rule = rule_list.get("bookList", "")
-            book_url_rule = rule_list.get("bookUrl", "")
+                if status != 200 or not html:
+                    return None
 
-            items = extract_by_rule(html, book_list_rule, is_list=True)
-            if not items:
-                return None
+                rule_list = src.get("ruleExplore", {}) if is_explore_mode and src.get("ruleExplore", {}).get("bookList") else src.get("ruleSearch", {})
+                book_list_rule = rule_list.get("bookList", "")
+                book_url_rule = rule_list.get("bookUrl", "")
 
-            first_item_html = items[0]
-            book_url = extract_by_rule(first_item_html, book_url_rule)
-            if not book_url:
-                return None
-            book_url = urljoin(test_url, book_url)
+                items = extract_by_rule(html, book_list_rule, is_list=True)
+                if not items:
+                    return None
 
-            status2, headers2, html2 = await do_request(session, book_url, "GET", hdrs)
-            if is_cloudflare(status2, headers2, html2):
-                src["bookSourceGroup"] = "CF检测"
-                src["bookSourceComment"] = f"[自动检测] 详情页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
-                return src
-            if status2 != 200 or not html2:
-                return None
+                first_item_html = items[0]
+                book_url = extract_by_rule(first_item_html, book_url_rule)
+                if not book_url:
+                    return None
+                book_url = urljoin(test_url, book_url)
 
-            toc_url_rule = src.get("ruleBookInfo", {}).get("tocUrl", "")
-            toc_url = extract_by_rule(html2, toc_url_rule) if toc_url_rule else book_url
-            toc_url = urljoin(book_url, toc_url) if toc_url else book_url
-
-            if toc_url != book_url:
-                status3, headers3, html3 = await do_request(session, toc_url, "GET", hdrs)
-                if is_cloudflare(status3, headers3, html3):
+                status2, headers2, html2 = await do_request(session, book_url, "GET", hdrs)
+                if is_cloudflare(status2, headers2, html2):
                     src["bookSourceGroup"] = "CF检测"
-                    src["bookSourceComment"] = f"[自动检测] 目录页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
+                    src["bookSourceComment"] = f"[自动检测] 详情页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
                     return src
-                if status3 != 200 or not html3:
+                if status2 != 200 or not html2:
                     return None
-            else:
-                html3 = html2
 
-            chapter_list_rule = src.get("ruleToc", {}).get("chapterList", "")
-            chapter_url_rule = src.get("ruleToc", {}).get("chapterUrl", "")
-            chapters = extract_by_rule(html3, chapter_list_rule, is_list=True)
-            if not chapters:
-                return None
+                toc_url_rule = src.get("ruleBookInfo", {}).get("tocUrl", "")
+                toc_url = extract_by_rule(html2, toc_url_rule) if toc_url_rule else book_url
+                toc_url = urljoin(book_url, toc_url) if toc_url else book_url
 
-            chapter_url = extract_by_rule(chapters[0], chapter_url_rule)
-            if not chapter_url:
-                return None
-            chapter_url = urljoin(toc_url, chapter_url)
+                if toc_url != book_url:
+                    status3, headers3, html3 = await do_request(session, toc_url, "GET", hdrs)
+                    if is_cloudflare(status3, headers3, html3):
+                        src["bookSourceGroup"] = "CF检测"
+                        src["bookSourceComment"] = f"[自动检测] 目录页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
+                        return src
+                    if status3 != 200 or not html3:
+                        return None
+                else:
+                    html3 = html2
 
-            status4, headers4, html4 = await do_request(session, chapter_url, "GET", hdrs)
-            if is_cloudflare(status4, headers4, html4):
-                src["bookSourceGroup"] = "CF检测"
-                src["bookSourceComment"] = f"[自动检测] 正文页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
+                chapter_list_rule = src.get("ruleToc", {}).get("chapterList", "")
+                chapter_url_rule = src.get("ruleToc", {}).get("chapterUrl", "")
+                chapters = extract_by_rule(html3, chapter_list_rule, is_list=True)
+                if not chapters:
+                    return None
+
+                chapter_url = extract_by_rule(chapters[0], chapter_url_rule)
+                if not chapter_url:
+                    return None
+                chapter_url = urljoin(toc_url, chapter_url)
+
+                status4, headers4, html4 = await do_request(session, chapter_url, "GET", hdrs)
+                if is_cloudflare(status4, headers4, html4):
+                    src["bookSourceGroup"] = "CF检测"
+                    src["bookSourceComment"] = f"[自动检测] 正文页触发Cloudflare盾 | {src.get('bookSourceComment', '')}"
+                    return src
+                if status4 != 200 or not html4:
+                    return None
+
+                content_rule = src.get("ruleContent", {}).get("content", "")
+                content_text = extract_by_rule(html4, content_rule)
+                clean_text = re.sub(r"<[^>]+>", "", content_text).strip()
+
+                c_type = classify_content_type(src)
+                if c_type == "漫画":
+                    if not content_text:
+                        return None
+                else:
+                    if len(clean_text) < 30:
+                        return None
+
+                src["bookSourceGroup"] = c_type
                 return src
-            if status4 != 200 or not html4:
+
+            except Exception:
                 return None
-
-            content_rule = src.get("ruleContent", {}).get("content", "")
-            content_text = extract_by_rule(html4, content_rule)
-            clean_text = re.sub(r"<[^>]+>", "", content_text).strip()
-
-            c_type = classify_content_type(src)
-            if c_type == "漫画":
-                if not content_text:
-                    return None
-            else:
-                if len(clean_text) < 30:
-                    return None
-
-            src["bookSourceGroup"] = c_type
-            return src
 
         except Exception:
             return None
