@@ -13,9 +13,9 @@ on:
           - incremental
           - full
 jobs:
-  fetch:
+  run-all:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,26 +23,10 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: python fetch_sources.py "${{ github.event.inputs.mode || 'incremental' }}"
-      - run: |
-          git config --local user.email "github-actions[bot]@https://github.com"
-          git config --local user.name "github-actions[bot]"
-          git add raw_database.json crawl_state.json
-          git commit -m "chore: save raw database" || exit 0
-          git push
-  validate:
-    needs: fetch
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - run: pip install -r requirements.txt
       - run: python validate_sources.py
       - run: |
           git config --local user.email "github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
-          git add legado_sources.json
+          git add raw_database.json crawl_state.json legado_sources.json
           git commit -m "chore: update validated legado sources" || exit 0
           git push
