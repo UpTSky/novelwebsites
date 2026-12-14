@@ -31,9 +31,9 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git pull --rebase origin main || true
           git add -A raw_database.json raw_database.json.gz crawl_state.json
           git commit -m "chore: save fetched raw database" || exit 0
+          git pull --rebase origin main || true
           git push origin main
 
   validate:
@@ -46,6 +46,8 @@ jobs:
         part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -63,6 +65,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -75,7 +79,7 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git pull --rebase origin main || true
           git add legado_sources.json
           git commit -m "chore: update validated legado sources" || exit 0
+          git pull --rebase origin main || true
           git push origin main
