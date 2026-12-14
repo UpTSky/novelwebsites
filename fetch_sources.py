@@ -1,10 +1,4 @@
-import asyncio
-import aiohttp
-import gzip
-import json
-import os
-import re
-import sys
+import asyncio, aiohttp, gzip, hashlib, json, os, re, sys
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
@@ -12,12 +6,25 @@ w = "https://www" + "."
 DOMAINS = [f"{w}yckceo.com", f"{w}yck2027.vip", f"{w}yck2026.fun"]
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-
 def extract_sources(data):
     if isinstance(data, list):
         return [x for x in data if isinstance(x, dict) and "bookSourceUrl" in x]
     return [data] if isinstance(data, dict) and "bookSourceUrl" in data else []
 
+def get_fingerprint(src):
+    core = {
+        "u": str(src.get("bookSourceUrl", "")).strip().rstrip("/").lower(),
+        "n": str(src.get("bookSourceName", "")).strip(),
+        "s": str(src.get("searchUrl", "")).strip(),
+        "e": str(src.get("exploreUrl", "")).strip(),
+        "rs": src.get("ruleSearch", {}),
+        "re": src.get("ruleExplore", {}),
+        "rb": src.get("ruleBookInfo", {}),
+        "rt": src.get("ruleToc", {}),
+        "rc": src.get("ruleContent", {}),
+    }
+    raw = json.dumps(core, sort_keys=True, ensure_ascii=False)
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 async def fetch_text(session, url, retries=2):
     for _ in range(retries + 1):
@@ -29,7 +36,6 @@ async def fetch_text(session, url, retries=2):
             await asyncio.sleep(1)
     return ""
 
-
 async def detect_domain(session):
     for d in DOMAINS:
         h = await fetch_text(session, f"{d}/yuedu/shuyuan/index.html", 1)
@@ -38,18 +44,14 @@ async def detect_domain(session):
             return d
     return DOMAINS[0]
 
-
 async def download_post(session, base, url, sem):
     async with sem:
         html = await fetch_text(session, url)
         if not html:
             return []
         soup = BeautifulSoup(html, "lxml")
-        links = [
-            urljoin(base, a["href"])
-            for a in soup.find_all("a", href=True)
-            if not a["href"].startswith("yuedu://") and (".json" in a["href"] or "/down/" in a["href"])
-        ]
+        links = [urljoin(base, a["href"]) for a in soup.find_all("a", href=True)
+                 if not a["href"].startswith("yuedu://") and (".json" in a["href"] or "/down/" in a["href"])]
         links.extend(re.findall(r"https?://[^\s\"'<>]+\.json", html))
         res = []
         for u in set(links):
@@ -60,7 +62,6 @@ async def download_post(session, base, url, sem):
                 except Exception:
                     pass
         return res
-
 
 async def crawl_list(session, base, path, seen, max_p):
     urls, new_ids = [], set()
@@ -85,36 +86,33 @@ async def crawl_list(session, base, path, seen, max_p):
         await asyncio.sleep(0.3)
     return urls, new_ids
 
-
 async def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "incremental"
     db_file, gz_file, st_file = "raw_database.json", "raw_database.json.gz", "crawl_state.json"
-    merged, seen = [], set()
+    db, seen = {}, set()
+    if os.path.exists(db_file):
+        try:
+            with open(db_file, "rt", encoding="utf-8") as f:
+                for item in json.load(f):
+                    if isinstance(item, dict) and str(item.get("bookSourceUrl", "")).startswith("http"):
+                        db[get_fingerprint(item)] = item
+        except Exception:
+            pass
+    elif os.path.exists(gz_file):
+        try:
+            with gzip.open(gz_file, "rt", encoding="utf-8") as f:
+                for item in json.load(f):
+                    if isinstance(item, dict) and str(item.get("bookSourceUrl", "")).startswith("http"):
+                        db[get_fingerprint(item)] = item
+        except Exception:
+            pass
 
-    if mode != "full":
-        if os.path.exists(db_file):
-            try:
-                with open(db_file, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, list):
-                    merged = loaded
-            except Exception as e:
-                print(f"读取旧底库失败: {e}")
-        elif os.path.exists(gz_file):
-            try:
-                with gzip.open(gz_file, "rt", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, list):
-                    merged = loaded
-            except Exception as e:
-                print(f"读取旧压缩底库失败: {e}")
-
-        if os.path.exists(st_file):
-            try:
-                with open(st_file, "r", encoding="utf-8") as f:
-                    seen = set(json.load(f).get("seen_post_ids", []))
-            except Exception:
-                pass
+    if mode != "full" and os.path.exists(st_file):
+        try:
+            with open(st_file, "r", encoding="utf-8") as f:
+                seen = set(json.load(f).get("seen_post_ids", []))
+        except Exception:
+            seen.clear()
     else:
         seen.clear()
 
@@ -126,26 +124,27 @@ async def main():
         tasks = [download_post(s, base, u, sem) for u in list(dict.fromkeys(p_u + s_u))]
         batches = await asyncio.gather(*tasks)
 
-    new_sources = []
+    added = 0
     for b in batches:
         for src in b:
             k = str(src.get("bookSourceUrl", "")).strip()
             if k.startswith("http"):
-                new_sources.append(src)
+                fp = get_fingerprint(src)
+                if fp not in db:
+                    added += 1
+                db[fp] = src
 
-    merged.extend(new_sources)
     seen.update(p_id | s_id)
-
+    merged = list(db.values())
     if mode != "full" and len(merged) == 0:
-        print("增量模式下底库为空，跳过覆盖写入以防数据丢失。")
+        print("警告：增量合并后为空，跳过覆写以保护底库")
         return
 
-    with open(db_file, "w", encoding="utf-8") as f:
+    with open(db_file, "wt", encoding="utf-8") as f:
         json.dump(merged, f, ensure_ascii=False, separators=(",", ":"))
     with open(st_file, "w", encoding="utf-8") as f:
         json.dump({"total": len(merged), "seen_post_ids": sorted(list(seen))}, f, ensure_ascii=False)
-    print(f"抓取完成，本次新增: {len(new_sources)} 条，底库总计: {len(merged)} 条")
-
+    print(f"抓取完成，本次去重后新增: {added} 条，底库总计: {len(merged)} 条")
 
 if __name__ == "__main__":
     asyncio.run(main())
