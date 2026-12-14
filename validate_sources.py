@@ -9,8 +9,7 @@ CF_KW = ["just a moment...", "checking your browser", "cf-browser-verification",
 
 def is_cf(st, hdr, txt):
     srv = str(hdr.get("Server", "")).lower()
-    if st in (403, 503, 429) and ("cloudflare" in srv or "cf-ray" in hdr):
-        return True
+    if st in (403, 503, 429) and ("cloudflare" in srv or "cf-ray" in hdr): return True
     low = txt[:4000].lower()
     return any(k in low for k in CF_KW)
 
@@ -42,8 +41,19 @@ def parse_url(raw, base, kw="我的"):
     if isinstance(b, str): b = b.replace("{{key}}", kw).replace("{{page}}", "1")
     return urljoin(base, u), str(opt.get("method", "GET")).upper(), hdr, b
 
-def extract(doc, rule, is_list=False):
-    if not rule or not doc: return [] if is_list else ""
+def legado_seg_to_css(seg):
+    seg = re.sub(r"![-0-9:]+$", "", seg.strip())
+    idx = None
+    m_idx = re.search(r"\.(-?\d+)$", seg)
+    if m_idx and (not seg.startswith(("class.", "id.", "tag.")) or seg.count(".") >= 2):
+        idx = int(m_idx.group(1))
+        seg = seg[:m_idx.start()]
+    if seg.startswith("class."): return "." + ".".join(seg[6:].strip().split()), idx
+    if seg.startswith("id."): return "#" + seg[3:].strip(), idx
+    if seg.startswith("tag."): return seg[4:].strip(), idx
+    return seg, idx
+
+def extract_single_branch(doc, rule, is_list=False):
     r, sub = rule.strip(), None
     if "##" in r: r, sub = r.split("##", 1)
     res = []
@@ -54,14 +64,37 @@ def extract(doc, rule, is_list=False):
             t = etree.HTML(doc)
             if t is not None:
                 res = [n if isinstance(n, str) else etree.tostring(n, encoding="unicode") for n in t.xpath(r.replace("@XPath:", "").strip())]
-        else:
-            cr = r.replace("@css:", "").strip()
+        elif r.startswith("@css:"):
+            cr = r[5:].strip()
             soup = BeautifulSoup(doc, "lxml")
             sel, attr = cr.rsplit("@", 1) if ("@" in cr and not cr.startswith("[")) else (cr, None)
             for el in (soup.select(sel) if sel else [soup]):
-                res.append(el.get_text(" ", strip=True) if attr in (None, "text") else (str(el) if attr == "html" else str(el.get(attr, ""))))
+                res.append(el.get_text(" ", strip=True) if attr in (None, "text", "textNodes") else (str(el) if attr == "html" else str(el.get(attr, ""))))
+        else:
+            parts = [p.strip() for p in r.split("@") if p.strip()]
+            attr = None
+            attr_names = {"text", "textNodes", "ownText", "html", "all", "href", "src", "data-src", "data-original", "content", "value", "title", "alt"}
+            if parts and parts[-1] in attr_names: attr = parts.pop()
+            nodes = [BeautifulSoup(doc, "lxml")]
+            for p in parts:
+                css_sel, idx = legado_seg_to_css(p)
+                next_nodes = []
+                for n in nodes:
+                    found = n.select(css_sel) if css_sel else [n]
+                    if idx is not None and found:
+                        try: found = [found[idx]]
+                        except IndexError: found = []
+                    next_nodes.extend(found)
+                nodes = next_nodes
+                if not nodes: break
+            for el in nodes:
+                if attr in (None, "text", "textNodes", "ownText"): res.append(el.get_text(" ", strip=True))
+                elif attr in ("html", "all"): res.append(str(el))
+                else:
+                    val = el.get(attr, "")
+                    if val: res.append(str(val))
     except Exception: pass
-    if is_list: return res
+    if is_list: return [str(x) for x in res if x]
     v = str(res[0]).strip() if res else ""
     if sub and v:
         p = sub.split("##")
@@ -69,13 +102,21 @@ def extract(doc, rule, is_list=False):
         except Exception: pass
     return v
 
+def extract(doc, rule, is_list=False):
+    if not rule or not doc: return [] if is_list else ""
+    for branch in rule.split("||"):
+        branch = branch.strip()
+        if branch:
+            out = extract_single_branch(doc, branch, is_list)
+            if out: return out
+    return [] if is_list else ""
+
 async def req(sess, url, m="GET", hdr=None, b=None):
     try:
         fn = sess.post if m == "POST" else sess.get
         kw = {"headers": hdr or {"User-Agent": UA}, "timeout": 12}
         if m == "POST": kw["data"] = b
-        async with fn(url, **kw) as r:
-            return r.status, r.headers, await r.text(errors="ignore")
+        async with fn(url, **kw) as r: return r.status, r.headers, await r.text(errors="ignore")
     except Exception: return 0, {}, ""
 
 async def check(sess, src, sem):
@@ -100,7 +141,7 @@ async def check(sess, src, sem):
                 src["bookSourceGroup"], src["bookSourceComment"] = "CF检测", f"[自动检测] 搜索/发现触发CF盾 | {src.get('bookSourceComment', '')}"
                 return src
 
-            items = []
+            items, rl = [], {}
             if st == 200 and html:
                 rl = src.get("ruleExplore", {}) if exp and src.get("ruleExplore", {}).get("bookList") else src.get("ruleSearch", {})
                 items = extract(html, rl.get("bookList", ""), True)
@@ -116,9 +157,8 @@ async def check(sess, src, sem):
                         return src
                 return None
 
-            bu = extract(items[0], rl.get("bookUrl", ""))
-            if not bu: return None
-            bu = urljoin(u, bu)
+            bu = urljoin(u, extract(items[0], rl.get("bookUrl", "")))
+            if not bu or bu == u: return None
             st2, hd2, html2 = await req(sess, bu, "GET", h)
             if is_cf(st2, hd2, html2):
                 src["bookSourceGroup"], src["bookSourceComment"] = "CF检测", f"[自动检测] 详情页触发CF盾 | {src.get('bookSourceComment', '')}"
@@ -137,9 +177,8 @@ async def check(sess, src, sem):
 
             chs = extract(html3, src.get("ruleToc", {}).get("chapterList", ""), True)
             if not chs: return None
-            cu = extract(chs[0], src.get("ruleToc", {}).get("chapterUrl", ""))
-            if not cu: return None
-            cu = urljoin(tu, cu)
+            cu = urljoin(tu, extract(chs[0], src.get("ruleToc", {}).get("chapterUrl", "")))
+            if not cu or cu == tu: return None
 
             st4, hd4, html4 = await req(sess, cu, "GET", h)
             if is_cf(st4, hd4, html4):
@@ -151,8 +190,7 @@ async def check(sess, src, sem):
             tp = get_type(src)
             if tp == "漫画":
                 if not ct: return None
-            elif len(re.sub(r"<[^>]+>", "", ct).strip()) < 30:
-                return None
+            elif len(re.sub(r"<[^>]+>", "", ct).strip()) < 30: return None
 
             src["bookSourceGroup"] = tp
             return src
