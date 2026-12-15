@@ -1,8 +1,10 @@
 import glob
-import gzip
 import hashlib
 import json
 import os
+import re
+
+MAX_JSON_BYTES = 90 * 1024 * 1024
 
 
 def get_fingerprint(src):
@@ -16,47 +18,20 @@ def get_fingerprint(src):
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
-def split_and_save(items, prefix):
-    if not items:
-        return []
-    max_bytes = 85 * 1024 * 1024
-    chunks = []
-    cur_chunk = []
-    cur_size = 2
-
-    for item in items:
-        s = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
-        b_len = len(s.encode("utf-8")) + 1
-        if cur_chunk and (cur_size + b_len > max_bytes):
-            chunks.append(cur_chunk)
-            cur_chunk = [item]
-            cur_size = 2 + b_len
-        else:
-            cur_chunk.append(item)
-            cur_size += b_len
-
-    if cur_chunk:
-        chunks.append(cur_chunk)
-
-    saved_files = []
-    if len(chunks) == 1:
-        fname = f"{prefix}.json"
-        with open(fname, "w", encoding="utf-8") as f:
-            json.dump(chunks[0], f, ensure_ascii=False, separators=(",", ":"))
-        saved_files.append(fname)
-    else:
-        for idx, ch in enumerate(chunks, 1):
-            fname = f"{prefix}_{idx}.json"
-            with open(fname, "w", encoding="utf-8") as f:
-                json.dump(ch, f, ensure_ascii=False, separators=(",", ":"))
-            saved_files.append(fname)
-    return saved_files
+def get_next_archive_filename():
+    existing = glob.glob("legado_inc_archive_*.json")
+    max_idx = 0
+    for p in existing:
+        m = re.search(r"legado_inc_archive_(\d+)\.json$", p)
+        if m:
+            max_idx = max(max_idx, int(m.group(1)))
+    return f"legado_inc_archive_{max_idx + 1}.json"
 
 
 def main():
     files = sorted(glob.glob("valid_part_*.json"))
     if not files:
-        print("未找到任何分片结果文件 valid_part_*.json")
+        print("未找到任何分片结果文件 valid_part_*.json", flush=True)
         return
 
     merged_map = {}
@@ -64,12 +39,12 @@ def main():
         try:
             with open(fp, "r", encoding="utf-8") as f:
                 items = json.load(f)
-                print(f"读取 {fp}: {len(items)} 条")
+                print(f"读取 {fp}: {len(items)} 条", flush=True)
                 for item in items:
                     if isinstance(item, dict) and item.get("bookSourceUrl"):
                         merged_map[get_fingerprint(item)] = item
         except Exception as e:
-            print(f"读取 {fp} 失败: {e}")
+            print(f"读取 {fp} 失败: {e}", flush=True)
 
     valid = list(merged_map.values())
     stats = {"小说": 0, "漫画": 0, "有声": 0, "CF检测": 0, "含JS规则": 0}
@@ -77,17 +52,37 @@ def main():
         grp = s.get("bookSourceGroup", "小说")
         stats[grp] = stats.get(grp, 0) + 1
 
-    for old_f in glob.glob("legado_sources*.json"):
-        os.remove(old_f)
-
-    out_files = split_and_save(valid, "legado_sources")
-    with gzip.open("legado_sources.json.gz", "wt", encoding="utf-8") as f:
+    out_file = "legado_sources.json"
+    with open(out_file, "w", encoding="utf-8") as f:
         json.dump(valid, f, ensure_ascii=False, separators=(",", ":"))
 
-    print(f"=== 全部合并完成 | 去重总计: {len(valid)} (全部保留未剔除) | 分类统计: {stats} ===", flush=True)
-    for fn in out_files:
-        sz = os.path.getsize(fn) / (1024 * 1024)
-        print(f"-> 生成订阅文件 {fn} ({sz:.2f} MB)", flush=True)
+    sz_bytes = os.path.getsize(out_file)
+    sz_mb = sz_bytes / (1024 * 1024)
+    print(f"=== 增量合并完成 | 当前活跃有效总计: {len(valid)} ({sz_mb:.2f} MB) | 分布: {stats} ===", flush=True)
+
+    if sz_bytes >= MAX_JSON_BYTES:
+        archive_file = get_next_archive_filename()
+        os.replace(out_file, archive_file)
+        with open(out_file, "w", encoding="utf-8") as f:
+            json.dump([], f)
+
+        state_file = "inc_archive_state.json"
+        archived_dbs = set()
+        if os.path.exists(state_file):
+            try:
+                with open(state_file, "r", encoding="utf-8") as f:
+                    archived_dbs = set(json.load(f).get("archived_db_files", []))
+            except Exception:
+                pass
+
+        for db_p in glob.glob("inc_database_*.json.gz"):
+            archived_dbs.add(db_p)
+
+        with open(state_file, "w", encoding="utf-8") as f:
+            json.dump({"archived_db_files": sorted(list(archived_dbs))}, f, ensure_ascii=False, indent=2)
+
+        print(f"!!! 体积已达 {sz_mb:.2f} MB (>=90MB)，已自动归档至 {archive_file} !!!", flush=True)
+        print(f"-> 活跃订阅 {out_file} 已重置清空，对应增量底库已标记冻结，下次新增将无缝续接。", flush=True)
 
 
 if __name__ == "__main__":

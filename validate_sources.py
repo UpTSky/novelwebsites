@@ -1,5 +1,6 @@
 import asyncio
 import aiohttp
+import glob
 import gzip
 import json
 import os
@@ -152,19 +153,9 @@ def extract_single_branch(doc, rule, is_list=False):
             parts = [p.strip() for p in r.split("@") if p.strip()]
             attr = None
             attr_names = {
-                "text",
-                "textNodes",
-                "ownText",
-                "html",
-                "all",
-                "href",
-                "src",
-                "data-src",
-                "data-original",
-                "content",
-                "value",
-                "title",
-                "alt",
+                "text", "textNodes", "ownText", "html", "all",
+                "href", "src", "data-src", "data-original",
+                "content", "value", "title", "alt",
             }
             if parts and parts[-1] in attr_names:
                 attr = parts.pop()
@@ -244,7 +235,7 @@ def extract(doc, rule, is_list=False):
 
 async def req(sess, url, m="GET", hdr=None, b=None, retries=1):
     req_hdr = hdr or {"User-Agent": UA}
-    timeout = aiohttp.ClientTimeout(total=8, connect=4)
+    timeout = aiohttp.ClientTimeout(total=8, connect=5)
     for attempt in range(retries + 1):
         try:
             fn = sess.post if m == "POST" else sess.get
@@ -447,40 +438,64 @@ async def check(sess, src, sem):
             return None
 
 
-async def main():
-    part = int(sys.argv[1]) if len(sys.argv) > 1 else 1
-    total_parts = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+def load_active_incremental_data():
+    files = glob.glob("inc_database_*.json.gz")
+    def idx_key(p):
+        m = re.search(r"inc_database_(\d+)\.json\.gz$", p)
+        return int(m.group(1)) if m else 0
+    files = sorted(files, key=idx_key)
+
+    archived_idx = set()
+    if os.path.exists("inc_archive_state.json"):
+        try:
+            with open("inc_archive_state.json", "r", encoding="utf-8") as f:
+                archived_idx = set(json.load(f).get("archived_db_files", []))
+        except Exception:
+            pass
 
     data = []
-    if os.path.exists("raw_database.json.gz"):
-        with gzip.open("raw_database.json.gz", "rt", encoding="utf-8") as f:
-            data = json.load(f)
-    elif os.path.exists("raw_database.json"):
-        with open("raw_database.json", "r", encoding="utf-8") as f:
-            data = json.load(f)
-    else:
-        print("未找到底库文件")
+    for fp in files:
+        if fp in archived_idx:
+            continue
+        try:
+            with gzip.open(fp, "rt", encoding="utf-8") as f:
+                arr = json.load(f)
+                if isinstance(arr, list):
+                    data.extend(arr)
+        except Exception:
+            pass
+    return data
+
+
+async def main():
+    part = int(sys.argv[1]) if len(sys.argv) > 1 else 1
+    total_parts = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+    out_file = f"valid_part_{part}.json"
+
+    data = load_active_incremental_data()
+    total = len(data)
+    if total == 0:
+        with open(out_file, "w", encoding="utf-8") as f:
+            json.dump([], f)
+        print(f"=== 分片 [{part}/{total_parts}] 无新增底库数据，跳过校验 ===", flush=True)
         return
 
-    n = len(data)
-    chunk_size = (n + total_parts - 1) // total_parts
+    chunk_size = (total + total_parts - 1) // total_parts
     start = (part - 1) * chunk_size
-    end = min(part * chunk_size, n)
+    end = min(part * chunk_size, total)
     sub_data = data[start:end]
 
-    print(f"=== 分片 [{part}/{total_parts}] 开始校验 | 范围: {start}~{end} | 本批数量: {len(sub_data)} ===", flush=True)
+    print(f"=== 增量分片 [{part}/{total_parts}] 开始校验 | 范围: {start}~{end} | 本批数量: {len(sub_data)} ===", flush=True)
     valid, sem = [], asyncio.Semaphore(120)
-    conn = aiohttp.TCPConnector(limit=120, ssl=False)
-    async with aiohttp.ClientSession(connector=conn) as sess:
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=120, ssl=False)) as sess:
         for i in range(0, len(sub_data), 2000):
             res = await asyncio.gather(*[check(sess, x, sem) for x in sub_data[i:i+2000]])
             valid.extend([r for r in res if r])
-            print(f"[分片 {part}/{total_parts}] 进度: {min(i+2000, len(sub_data))}/{len(sub_data)} | 有效: {len(valid)}", flush=True)
+            print(f"[增量分片 {part}/{total_parts}] 进度: {min(i+2000, len(sub_data))}/{len(sub_data)} | 有效: {len(valid)}", flush=True)
 
-    out_file = f"valid_part_{part}.json" if total_parts > 1 else "legado_sources.json"
     with open(out_file, "w", encoding="utf-8") as f:
         json.dump(valid, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"=== 分片 [{part}/{total_parts}] 完成 | 输出: {out_file} | 有效数量: {len(valid)} ===", flush=True)
+    print(f"=== 增量分片 [{part}/{total_parts}] 完成 | 输出: {out_file} | 有效数量: {len(valid)} ===", flush=True)
 
 
 if __name__ == "__main__":
