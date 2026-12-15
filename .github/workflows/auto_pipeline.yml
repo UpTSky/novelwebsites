@@ -27,12 +27,12 @@ jobs:
           python-version: '3.11'
       - run: pip install -r requirements.txt
       - run: python fetch_sources.py "${{ github.event.inputs.mode || 'incremental' }}"
-      - name: Save fetched database immediately
+      - name: Save fetched incremental database immediately
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add -A raw_database.json.gz crawl_state.json
-          git commit -m "chore: save fetched raw database" || exit 0
+          git add -A crawl_state.json inc_database_*.json.gz 2>/dev/null || git add -A crawl_state.json
+          git commit -m "chore: save incremental raw database" || exit 0
           git pull --rebase origin main || true
           git push origin main
 
@@ -79,7 +79,7 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add -A legado_sources*.json legado_sources.json.gz
-          git commit -m "chore: update validated legado sources" || exit 0
+          git add -A legado_sources.json legado_inc_archive_*.json inc_archive_state.json 2>/dev/null || git add -A legado_sources.json
+          git commit -m "chore: update incremental legado sources" || exit 0
           git pull --rebase origin main || true
           git push origin main
