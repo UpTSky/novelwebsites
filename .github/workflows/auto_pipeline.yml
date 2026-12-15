@@ -75,11 +75,11 @@ jobs:
           pattern: valid-part-*
           merge-multiple: true
       - run: python merge_sources.py
-      - name: Commit final legado_sources.json
+      - name: Commit final legado sources
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add legado_sources.json
+          git add -A legado_sources*.json legado_sources.json.gz
           git commit -m "chore: update validated legado sources" || exit 0
           git pull --rebase origin main || true
           git push origin main
